@@ -40,7 +40,7 @@ jobs:
           docker run --rm -v "$PWD:/repo" zricethezav/gitleaks:latest \
             detect --source /repo --redact --verbose \
             --report-format sarif --report-path /repo/gitleaks.sarif
-      - uses: github/codeql-action/upload-sarif@v3
+      - uses: github/codeql-action/upload-sarif@v4
         if: always()
         with:
           sarif_file: gitleaks.sarif
@@ -70,7 +70,7 @@ jobs:
         run: |
           bandit -r app -f json -o bandit.json || true
           bandit -r app || true
-      - uses: github/codeql-action/upload-sarif@v3
+      - uses: github/codeql-action/upload-sarif@v4
         with:
           sarif_file: semgrep.sarif
           category: semgrep
@@ -99,7 +99,7 @@ jobs:
         run: |
           docker run --rm -v "$PWD:/src" aquasec/trivy:latest \
             fs --scanners vuln --format sarif --output /src/trivy-fs.sarif /src
-      - uses: github/codeql-action/upload-sarif@v3
+      - uses: github/codeql-action/upload-sarif@v4
         with:
           sarif_file: trivy-fs.sarif
           category: trivy-fs
@@ -113,14 +113,100 @@ jobs:
             fs --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed \
             --exit-code 1 /src
 
-  # ---------- Build ----------
-  build:
-    name: Build image Docker
+  # ---------- Phase 3 : Dockerfile + IaC ----------
+  dockerfile-lint:
+    name: Lint Dockerfile (Hadolint)
     runs-on: ubuntu-latest
-    needs: [lint-test, secrets, sast, sca]
     steps:
       - uses: actions/checkout@v7
+      - name: Hadolint
+        run: docker run --rm -i hadolint/hadolint:latest < Dockerfile
+
+  iac:
+    name: IaC (Checkov)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Checkov - rapport SARIF
+        run: |
+          docker run --rm -v "$PWD:/src" bridgecrew/checkov:latest \
+            -d /src --framework dockerfile github_actions \
+            --output cli --output sarif --output-file-path console,/src/checkov.sarif \
+            --soft-fail
+      - uses: github/codeql-action/upload-sarif@v4
+        with:
+          sarif_file: checkov.sarif
+          category: checkov
+      - name: Quality gate IaC (bloque sur les erreurs Checkov)
+        run: |
+          docker run --rm -v "$PWD:/src" bridgecrew/checkov:latest \
+            -d /src --framework dockerfile github_actions --compact --quiet
+
+  # ---------- Build, scan, SBOM, signature ----------
+  build:
+    name: Build image Docker   # nom conservé : c'est un check obligatoire de la protection de branche
+    runs-on: ubuntu-latest
+    needs: [lint-test, secrets, sast, sca, dockerfile-lint, iac]
+    permissions:
+      contents: read
+      packages: write          # pousser l'image dans GHCR
+      id-token: write          # signature Cosign "keyless" (OIDC)
+      security-events: write
+    env:
+      IMAGE: ghcr.io/amineelmallouki12/devsecops-projet-cloud
+    steps:
+      - uses: actions/checkout@v7
+
       - name: Build
-        run: docker build -t devsecops-demo:${{ github.sha }} .
-      - name: Lister l'image
-        run: docker images devsecops-demo
+        run: docker build -t $IMAGE:${{ github.sha }} .
+
+      - name: Trivy image - rapport SARIF
+        run: |
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v "$PWD:/out" \
+            aquasec/trivy:latest image --format sarif --output /out/trivy-image.sarif \
+            $IMAGE:${{ github.sha }}
+      - uses: github/codeql-action/upload-sarif@v4
+        with:
+          sarif_file: trivy-image.sarif
+          category: trivy-image
+
+      - name: SBOM CycloneDX (Syft)
+        run: |
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock \
+            anchore/syft:latest $IMAGE:${{ github.sha }} -o cyclonedx-json > sbom.cdx.json
+          echo "Composants dans le SBOM : $(grep -c '"bom-ref"' sbom.cdx.json)"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: sbom-cyclonedx
+          path: sbom.cdx.json
+
+      - name: Quality gate image (bloque sur HIGH / CRITICAL corrigeables)
+        run: |
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock \
+            aquasec/trivy:latest image --severity HIGH,CRITICAL --ignore-unfixed \
+            --exit-code 1 $IMAGE:${{ github.sha }}
+
+      # --- Publication + signature : uniquement sur main (après merge) ---
+      - name: Connexion à GHCR
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u ${{ github.actor }} --password-stdin
+      - name: Push de l'image
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: |
+          docker push $IMAGE:${{ github.sha }}
+          DIGEST=$(docker inspect --format='{{index .RepoDigests 0}}' $IMAGE:${{ github.sha }})
+          echo "DIGEST=$DIGEST" >> $GITHUB_ENV
+          echo "Image publiée : $DIGEST"
+      - uses: sigstore/cosign-installer@v4.1.4
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+      - name: Signature Cosign (keyless) + attestation SBOM
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: |
+          cosign sign --yes "$DIGEST"
+          cosign attest --yes --type cyclonedx --predicate sbom.cdx.json "$DIGEST"
+      - name: Vérification de la signature
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: |
+          cosign verify "$DIGEST" \
+            --certificate-identity-regexp "https://github.com/AmineElMallouki12/devsecops-projet-cloud/" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com
