@@ -1,0 +1,20 @@
+# Hooks exécutés AVANT chaque commit, sur le poste du développeur (shift left)
+repos:
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v6.0.0
+    hooks:
+      - id: detect-private-key        # clés privées (SSH, TLS...)
+      - id: check-added-large-files   # gros fichiers ajoutés par erreur
+      - id: check-yaml
+
+  - repo: https://github.com/gitleaks/gitleaks
+    rev: v8.30.1
+    hooks:
+      - id: gitleaks           # secrets dans les fichiers indexés (via Docker)
+
+  - repo: https://github.com/PyCQA/bandit
+    rev: 1.9.4
+    hooks:
+      - id: bandit
+        args: ["-lll"]                # même seuil que le quality gate de la CI
+        files: ^app/
