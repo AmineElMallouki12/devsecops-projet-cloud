@@ -16,7 +16,10 @@ RUN pip install --prefix=/install -r requirements.txt
 FROM python:3.13-slim
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1
-RUN groupadd --system --gid 10001 app \
+# pip est inutile à l'exécution : on le supprime (il embarque sa propre copie
+# de urllib3 signalée par Trivy) -> surface d'attaque réduite
+RUN python -m pip uninstall --yes pip \
+ && groupadd --system --gid 10001 app \
  && useradd --system --uid 10001 --gid app --create-home --home-dir /home/app app
 WORKDIR /app
 COPY --from=builder /install /usr/local
