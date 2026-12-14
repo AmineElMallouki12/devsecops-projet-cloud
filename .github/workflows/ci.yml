@@ -45,7 +45,7 @@ jobs:
         with:
           sarif_file: gitleaks.sarif
           category: gitleaks
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: rapport-gitleaks
@@ -74,7 +74,7 @@ jobs:
         with:
           sarif_file: semgrep.sarif
           category: semgrep
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: rapports-sast
           path: |
@@ -103,7 +103,7 @@ jobs:
         with:
           sarif_file: trivy-fs.sarif
           category: trivy-fs
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: rapport-trivy-fs
           path: trivy-fs.sarif
