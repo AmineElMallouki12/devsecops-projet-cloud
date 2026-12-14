@@ -1,5 +1,5 @@
 # Dockerfile "naïf" (phase 1) - sera durci en phase 3
-FROM python:3.12
+FROM python:3.15
 WORKDIR /app
 COPY . .
 RUN pip install -r requirements.txt
