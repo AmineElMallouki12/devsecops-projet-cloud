@@ -40,7 +40,7 @@ jobs:
           docker run --rm -v "$PWD:/repo" zricethezav/gitleaks:latest \
             detect --source /repo --redact --verbose \
             --report-format sarif --report-path /repo/gitleaks.sarif
-      - uses: github/codeql-action/upload-sarif@v3
+      - uses: github/codeql-action/upload-sarif@v4
         if: always()
         with:
           sarif_file: gitleaks.sarif
@@ -70,7 +70,7 @@ jobs:
         run: |
           bandit -r app -f json -o bandit.json || true
           bandit -r app || true
-      - uses: github/codeql-action/upload-sarif@v3
+      - uses: github/codeql-action/upload-sarif@v4
         with:
           sarif_file: semgrep.sarif
           category: semgrep
@@ -99,7 +99,7 @@ jobs:
         run: |
           docker run --rm -v "$PWD:/src" aquasec/trivy:latest \
             fs --scanners vuln --format sarif --output /src/trivy-fs.sarif /src
-      - uses: github/codeql-action/upload-sarif@v3
+      - uses: github/codeql-action/upload-sarif@v4
         with:
           sarif_file: trivy-fs.sarif
           category: trivy-fs
@@ -131,11 +131,11 @@ jobs:
         run: |
           docker run --rm -v "$PWD:/src" bridgecrew/checkov:latest \
             -d /src --framework dockerfile github_actions \
-            --output cli --output sarif --output-file-path console,/src \
+            --output cli --output sarif --output-file-path console,/src/checkov.sarif \
             --soft-fail
-      - uses: github/codeql-action/upload-sarif@v3
+      - uses: github/codeql-action/upload-sarif@v4
         with:
-          sarif_file: results_sarif.sarif
+          sarif_file: checkov.sarif
           category: checkov
       - name: Quality gate IaC (bloque sur les erreurs Checkov)
         run: |
@@ -165,7 +165,7 @@ jobs:
           docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v "$PWD:/out" \
             aquasec/trivy:latest image --format sarif --output /out/trivy-image.sarif \
             $IMAGE:${{ github.sha }}
-      - uses: github/codeql-action/upload-sarif@v3
+      - uses: github/codeql-action/upload-sarif@v4
         with:
           sarif_file: trivy-image.sarif
           category: trivy-image

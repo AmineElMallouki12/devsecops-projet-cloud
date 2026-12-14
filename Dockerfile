@@ -16,12 +16,13 @@ RUN pip install --prefix=/install -r requirements.txt
 FROM python:3.13-slim
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1
-RUN groupadd --system app && useradd --system --gid app --create-home --home-dir /home/app app
+RUN groupadd --system --gid 10001 app \
+ && useradd --system --uid 10001 --gid app --create-home --home-dir /home/app app
 WORKDIR /app
 COPY --from=builder /install /usr/local
-COPY --chown=app:app app/ ./app/
-USER app
+COPY --chown=10001:10001 app/ ./app/
+USER 10001:10001
 EXPOSE 5000
 HEALTHCHECK --interval=30s --timeout=3s \
-  CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:5000/api/health')" || exit 1
+  CMD ["python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:5000/api/health')"]
 CMD ["gunicorn", "--bind", "0.0.0.0:5000", "--workers", "2", "app.app:app"]
