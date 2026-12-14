@@ -130,7 +130,7 @@ jobs:
       - name: Checkov - rapport SARIF
         run: |
           docker run --rm -v "$PWD:/src" bridgecrew/checkov:latest \
-            -d /src --framework dockerfile github_actions \
+            -d /src --framework dockerfile github_actions kubernetes \
             --output cli --output sarif --output-file-path console,/src/checkov.sarif \
             --soft-fail
       - uses: github/codeql-action/upload-sarif@v4
@@ -140,7 +140,7 @@ jobs:
       - name: Quality gate IaC (bloque sur les erreurs Checkov)
         run: |
           docker run --rm -v "$PWD:/src" bridgecrew/checkov:latest \
-            -d /src --framework dockerfile github_actions --compact --quiet
+            -d /src --framework dockerfile github_actions kubernetes --compact --quiet
 
   # ---------- Build, scan, SBOM, signature ----------
   build:
@@ -174,7 +174,7 @@ jobs:
         run: |
           docker run --rm -v /var/run/docker.sock:/var/run/docker.sock \
             anchore/syft:latest $IMAGE:${{ github.sha }} -o cyclonedx-json > sbom.cdx.json
-          echo "Composants dans le SBOM : $(grep -c '"bom-ref"' sbom.cdx.json)"
+          echo "Composants dans le SBOM : $(jq '.components | length' sbom.cdx.json)"
       - uses: actions/upload-artifact@v7
         with:
           name: sbom-cyclonedx
@@ -185,6 +185,14 @@ jobs:
           docker run --rm -v /var/run/docker.sock:/var/run/docker.sock \
             aquasec/trivy:latest image --severity HIGH,CRITICAL --ignore-unfixed \
             --exit-code 1 $IMAGE:${{ github.sha }}
+
+      - name: Exporter l'image pour le déploiement en staging
+        run: docker save $IMAGE:${{ github.sha }} -o image.tar
+      - uses: actions/upload-artifact@v7
+        with:
+          name: image-docker
+          path: image.tar
+          retention-days: 1
 
       # --- Publication + signature : uniquement sur main (après merge) ---
       - name: Connexion à GHCR
@@ -210,3 +218,67 @@ jobs:
           cosign verify "$DIGEST" \
             --certificate-identity-regexp "https://github.com/AmineElMallouki12/devsecops-projet-cloud/" \
             --certificate-oidc-issuer https://token.actions.githubusercontent.com
+
+  # ---------- Phase 4 : déploiement continu en staging + DAST ----------
+  deploy-staging:
+    name: Staging + DAST (ZAP)
+    runs-on: ubuntu-latest
+    needs: build
+    env:
+      IMAGE: ghcr.io/amineelmallouki12/devsecops-projet-cloud
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: image-docker
+      - name: Charger l'image
+        run: docker load -i image.tar
+
+      - name: Créer le cluster Kubernetes de staging (kind)
+        uses: helm/kind-action@v1.15.2
+        with:
+          cluster_name: staging
+      - name: Charger l'image dans le cluster
+        run: kind load docker-image $IMAGE:${{ github.sha }} --name staging
+
+      - name: Déployer (manifests Kubernetes versionnés)
+        run: |
+          kubectl apply -f k8s/00-namespace.yaml
+          # Secrets générés à la volée : jamais stockés dans le dépôt
+          DB_PASS=$(openssl rand -hex 16); echo "::add-mask::$DB_PASS"
+          APP_KEY=$(openssl rand -hex 32); echo "::add-mask::$APP_KEY"
+          kubectl -n staging create secret generic db-credentials \
+            --from-literal=username=appuser \
+            --from-literal=password="$DB_PASS" \
+            --from-literal=database-url="postgresql://appuser:$DB_PASS@db:5432/appdb" \
+            --from-literal=secret-key="$APP_KEY"
+          sed "s|devsecops-demo:IMAGE_TAG|$IMAGE:${{ github.sha }}|" k8s/20-app.yaml > app-rendu.yaml
+          kubectl apply -f k8s/10-postgres.yaml -f app-rendu.yaml -f k8s/30-networkpolicy.yaml
+          kubectl -n staging rollout status deploy/db --timeout=180s
+          kubectl -n staging rollout status deploy/app --timeout=180s
+          kubectl -n staging get pods -o wide
+
+      - name: Tests de fumée
+        run: |
+          kubectl -n staging port-forward svc/app 8080:80 > /dev/null 2>&1 &
+          sleep 5
+          curl -sf http://127.0.0.1:8080/api/health
+          echo
+          curl -sf http://127.0.0.1:8080/api/users
+          echo
+
+      - name: DAST - OWASP ZAP (scan actif)
+        run: |
+          mkdir -p zap && cp .zap/rules.tsv zap/ && chmod -R 777 zap
+          docker run --rm --network host -v "$PWD/zap:/zap/wrk:rw" \
+            ghcr.io/zaproxy/zaproxy:stable zap-full-scan.py \
+            -t http://127.0.0.1:8080 -c rules.tsv -m 1 -I \
+            -r zap-report.html -J zap-report.json -w zap-report.md
+      - name: Résumé ZAP dans la page du run
+        if: always()
+        run: cat zap/zap-report.md >> $GITHUB_STEP_SUMMARY || true
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: rapport-zap
+          path: zap/zap-report.*

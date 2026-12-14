@@ -1,0 +1,124 @@
+# Base de données PostgreSQL de préproduction
+# Le mot de passe n'est PAS dans le dépôt : le secret "db-credentials" est créé par la CI.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: db-init
+  namespace: staging
+data:
+  init.sql: |
+    CREATE TABLE IF NOT EXISTS users (
+        id SERIAL PRIMARY KEY,
+        name VARCHAR(100) NOT NULL,
+        email VARCHAR(150) NOT NULL
+    );
+    INSERT INTO users (name, email) VALUES
+      ('amine', 'amine@example.com'),
+      ('khawla', 'khawla@example.com'),
+      ('admin', 'admin@example.com');
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: db
+  namespace: staging
+  annotations:
+    # Exceptions documentées (voir docs/politique-securite.md)
+    checkov.io/skip1: CKV_K8S_40=L'image officielle postgres alpine utilise l'UID fixe 70
+    checkov.io/skip2: CKV_K8S_43=Préproduction - image officielle épinglée par tag de version
+    checkov.io/skip3: CKV_K8S_35=L'image postgres lit POSTGRES_PASSWORD depuis l'environnement
+  labels:
+    app: db
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: db
+  template:
+    metadata:
+      labels:
+        app: db
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 70
+        runAsGroup: 70
+        fsGroup: 70
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: postgres
+          image: postgres:16-alpine
+          imagePullPolicy: Always
+          ports:
+            - containerPort: 5432
+          env:
+            - name: POSTGRES_DB
+              value: appdb
+            - name: POSTGRES_USER
+              valueFrom:
+                secretKeyRef:
+                  name: db-credentials
+                  key: username
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: db-credentials
+                  key: password
+            - name: PGDATA
+              value: /var/lib/postgresql/data/pgdata
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 512Mi
+          readinessProbe:
+            exec:
+              command: ["pg_isready", "-U", "appuser", "-d", "appdb"]
+            initialDelaySeconds: 5
+            periodSeconds: 5
+          livenessProbe:
+            exec:
+              command: ["pg_isready", "-U", "appuser", "-d", "appdb"]
+            initialDelaySeconds: 30
+            periodSeconds: 10
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/postgresql/data
+            - name: run
+              mountPath: /var/run/postgresql
+            - name: tmp
+              mountPath: /tmp
+            - name: init
+              mountPath: /docker-entrypoint-initdb.d
+              readOnly: true
+      volumes:
+        - name: data
+          emptyDir: {}
+        - name: run
+          emptyDir: {}
+        - name: tmp
+          emptyDir: {}
+        - name: init
+          configMap:
+            name: db-init
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: db
+  namespace: staging
+spec:
+  selector:
+    app: db
+  ports:
+    - port: 5432
+      targetPort: 5432
