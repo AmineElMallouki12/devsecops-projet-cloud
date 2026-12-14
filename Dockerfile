@@ -1,7 +1,27 @@
-# Dockerfile "naïf" (phase 1) - sera durci en phase 3
-FROM python:3.15
+# Dockerfile durci (phase 3)
+# - multi-stage : les outils de build ne sont pas dans l'image finale
+# - image de base "slim" (moins de paquets = moins de CVE)
+# - utilisateur non root
+# - serveur WSGI de production (gunicorn) au lieu du serveur de dev Flask
+
+# ---------- Étape 1 : installation des dépendances ----------
+FROM python:3.13-slim AS builder
+ENV PIP_NO_CACHE_DIR=1 \
+    PIP_DISABLE_PIP_VERSION_CHECK=1
+WORKDIR /build
+COPY requirements.txt .
+RUN pip install --prefix=/install -r requirements.txt
+
+# ---------- Étape 2 : image finale minimale ----------
+FROM python:3.13-slim
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1
+RUN groupadd --system app && useradd --system --gid app --create-home --home-dir /home/app app
 WORKDIR /app
-COPY . .
-RUN pip install -r requirements.txt
+COPY --from=builder /install /usr/local
+COPY --chown=app:app app/ ./app/
+USER app
 EXPOSE 5000
-CMD ["python", "-m", "app.app"]
+HEALTHCHECK --interval=30s --timeout=3s \
+  CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:5000/api/health')" || exit 1
+CMD ["gunicorn", "--bind", "0.0.0.0:5000", "--workers", "2", "app.app:app"]
