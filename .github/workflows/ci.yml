@@ -6,7 +6,12 @@ on:
   pull_request:
     branches: [main]
 
+permissions:
+  contents: read
+  security-events: write   # pour publier les résultats dans l'onglet Security
+
 jobs:
+  # ---------- Phase 1 : qualité ----------
   lint-test:
     name: Lint + tests unitaires
     runs-on: ubuntu-latest
@@ -22,10 +27,86 @@ jobs:
       - name: Tests (pytest)
         run: pytest -v
 
+  # ---------- Phase 2 : sécurité du code source (mode AUDIT) ----------
+  secrets:
+    name: Secrets (Gitleaks)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0   # tout l'historique Git est analysé
+      - name: Gitleaks
+        run: |
+          docker run --rm -v "$PWD:/repo" zricethezav/gitleaks:latest \
+            detect --source /repo --redact --verbose \
+            --report-format sarif --report-path /repo/gitleaks.sarif \
+            --exit-code 0
+      - uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: gitleaks.sarif
+          category: gitleaks
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rapport-gitleaks
+          path: gitleaks.sarif
+
+  sast:
+    name: SAST (Semgrep + Bandit)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Installer Semgrep et Bandit
+        run: pip install semgrep bandit
+      - name: Semgrep
+        run: |
+          semgrep scan --config p/python --config p/flask --config p/secrets \
+            --sarif --output semgrep.sarif
+          semgrep scan --config p/python --config p/flask --config p/secrets
+      - name: Bandit
+        run: |
+          bandit -r app -f json -o bandit.json || true
+          bandit -r app || true
+      - uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: semgrep.sarif
+          category: semgrep
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rapports-sast
+          path: |
+            semgrep.sarif
+            bandit.json
+
+  sca:
+    name: SCA dépendances (Trivy)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Trivy - tableau dans les logs
+        run: |
+          docker run --rm -v "$PWD:/src" aquasec/trivy:latest \
+            fs --scanners vuln,license --severity LOW,MEDIUM,HIGH,CRITICAL /src
+      - name: Trivy - rapport SARIF
+        run: |
+          docker run --rm -v "$PWD:/src" aquasec/trivy:latest \
+            fs --scanners vuln --format sarif --output /src/trivy-fs.sarif /src
+      - uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: trivy-fs.sarif
+          category: trivy-fs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rapport-trivy-fs
+          path: trivy-fs.sarif
+
+  # ---------- Build ----------
   build:
     name: Build image Docker
     runs-on: ubuntu-latest
-    needs: lint-test
+    needs: [lint-test, secrets, sast, sca]
     steps:
       - uses: actions/checkout@v4
       - name: Build
