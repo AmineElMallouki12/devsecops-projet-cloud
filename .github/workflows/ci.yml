@@ -27,7 +27,7 @@ jobs:
       - name: Tests (pytest)
         run: pytest -v
 
-  # ---------- Phase 2 : sécurité du code source (mode AUDIT) ----------
+  # ---------- Phase 2 : sécurité du code source (quality gates BLOQUANTS) ----------
   secrets:
     name: Secrets (Gitleaks)
     runs-on: ubuntu-latest
@@ -35,17 +35,18 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0   # tout l'historique Git est analysé
-      - name: Gitleaks
+      - name: Gitleaks (bloquant si un secret est trouvé)
         run: |
           docker run --rm -v "$PWD:/repo" zricethezav/gitleaks:latest \
             detect --source /repo --redact --verbose \
-            --report-format sarif --report-path /repo/gitleaks.sarif \
-            --exit-code 0
+            --report-format sarif --report-path /repo/gitleaks.sarif
       - uses: github/codeql-action/upload-sarif@v3
+        if: always()
         with:
           sarif_file: gitleaks.sarif
           category: gitleaks
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
           name: rapport-gitleaks
           path: gitleaks.sarif
@@ -79,6 +80,11 @@ jobs:
           path: |
             semgrep.sarif
             bandit.json
+      - name: Quality gate SAST (bloque sur ERROR Semgrep / HIGH Bandit)
+        run: |
+          semgrep scan --config p/python --config p/flask --config p/secrets \
+            --severity ERROR --error
+          bandit -r app -lll
 
   sca:
     name: SCA dépendances (Trivy)
@@ -101,6 +107,11 @@ jobs:
         with:
           name: rapport-trivy-fs
           path: trivy-fs.sarif
+      - name: Quality gate SCA (bloque sur HIGH / CRITICAL corrigeables)
+        run: |
+          docker run --rm -v "$PWD:/src" aquasec/trivy:latest \
+            fs --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed \
+            --exit-code 1 /src
 
   # ---------- Build ----------
   build:
