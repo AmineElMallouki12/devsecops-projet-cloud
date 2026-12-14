@@ -14,6 +14,9 @@ RUN pip install --prefix=/install -r requirements.txt
 
 # ---------- Étape 2 : image finale minimale ----------
 FROM python:3.13-slim
+# Lie l'image publiée dans GHCR au dépôt GitHub (droits d'écriture du GITHUB_TOKEN)
+LABEL org.opencontainers.image.source="https://github.com/AmineElMallouki12/devsecops-projet-cloud" \
+      org.opencontainers.image.description="Application de démonstration DevSecOps (PFA EMSI)"
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1
 # - mise à jour de sécurité des paquets Debian (glibc, OpenSSL, zstd : CVE HIGH
