@@ -16,9 +16,15 @@ RUN pip install --prefix=/install -r requirements.txt
 FROM python:3.13-slim
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1
-# pip est inutile à l'exécution : on le supprime (il embarque sa propre copie
-# de urllib3 signalée par Trivy) -> surface d'attaque réduite
-RUN python -m pip uninstall --yes pip \
+# - mise à jour de sécurité des paquets Debian (glibc, OpenSSL, zstd : CVE HIGH
+#   corrigées par Debian mais pas encore intégrées dans l'image python:3.13-slim)
+# - pip est inutile à l'exécution : on le supprime (il embarque sa propre copie
+#   de urllib3 signalée par Trivy) -> surface d'attaque réduite
+# hadolint ignore=DL3005
+RUN apt-get update \
+ && apt-get upgrade --yes \
+ && rm -rf /var/lib/apt/lists/* \
+ && python -m pip uninstall --yes pip \
  && groupadd --system --gid 10001 app \
  && useradd --system --uid 10001 --gid app --create-home --home-dir /home/app app
 WORKDIR /app
