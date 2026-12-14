@@ -1,0 +1,34 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  lint-test:
+    name: Lint + tests unitaires
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Installer les dépendances
+        run: pip install -r requirements.txt -r requirements-dev.txt
+      - name: Lint (flake8)
+        run: flake8 app tests --max-line-length 100
+      - name: Tests (pytest)
+        run: pytest -v
+
+  build:
+    name: Build image Docker
+    runs-on: ubuntu-latest
+    needs: lint-test
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        run: docker build -t devsecops-demo:${{ github.sha }} .
+      - name: Lister l'image
+        run: docker images devsecops-demo
