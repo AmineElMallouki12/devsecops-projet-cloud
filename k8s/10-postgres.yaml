@@ -25,8 +25,7 @@ metadata:
   annotations:
     # Exceptions documentées (voir docs/politique-securite.md)
     checkov.io/skip1: CKV_K8S_40=L'image officielle postgres alpine utilise l'UID fixe 70
-    checkov.io/skip2: CKV_K8S_43=Préproduction - image officielle épinglée par tag de version
-    checkov.io/skip3: CKV_K8S_35=L'image postgres lit POSTGRES_PASSWORD depuis l'environnement
+    checkov.io/skip2: CKV_K8S_35=L'image postgres lit POSTGRES_PASSWORD depuis l'environnement
   labels:
     app: db
 spec:
@@ -49,7 +48,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: postgres
-          image: postgres:16-alpine
+          image: postgres:16-alpine@sha256:38fc304aa5b136f221507ef048367b45c83eb46f171b72bb944de128966a79d6
           imagePullPolicy: Always
           ports:
             - containerPort: 5432

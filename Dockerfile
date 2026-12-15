@@ -5,7 +5,8 @@
 # - serveur WSGI de production (gunicorn) au lieu du serveur de dev Flask
 
 # ---------- Étape 1 : installation des dépendances ----------
-FROM python:3.15-slim AS builder
+# Image de base épinglée par digest (immuable) ; Dependabot propose les mises à jour
+FROM python:3.15-slim@sha256:b70a7fb3e60ceaf202ec9643be7d05cfddd334840ec58c54cda64242d743e41d AS builder
 ENV PIP_NO_CACHE_DIR=1 \
     PIP_DISABLE_PIP_VERSION_CHECK=1
 WORKDIR /build
@@ -13,7 +14,7 @@ COPY requirements.txt .
 RUN pip install --prefix=/install -r requirements.txt
 
 # ---------- Étape 2 : image finale minimale ----------
-FROM python:3.15-slim
+FROM python:3.15-slim@sha256:b70a7fb3e60ceaf202ec9643be7d05cfddd334840ec58c54cda64242d743e41d
 # Lie l'image publiée dans GHCR au dépôt GitHub (droits d'écriture du GITHUB_TOKEN)
 LABEL org.opencontainers.image.source="https://github.com/AmineElMallouki12/devsecops-projet-cloud" \
       org.opencontainers.image.description="Application de démonstration DevSecOps (PFA EMSI)"
