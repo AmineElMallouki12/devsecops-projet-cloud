@@ -1,8 +1,7 @@
 """Application de démonstration DevSecOps : petite API de gestion d'utilisateurs.
 
-Les faiblesses détectées par la SAST en phase 2 ont été corrigées.
-Le XSS réfléchi (/search) est conservé VOLONTAIREMENT : non détecté par la SAST,
-il servira à montrer l'apport du DAST (OWASP ZAP) en phase 4.
+Les faiblesses détectées par la SAST (phase 2) et par le DAST OWASP ZAP (phase 4)
+ont été corrigées.
 """
 import os
 import secrets
@@ -29,10 +28,25 @@ PAGE = """
     <input name="name" placeholder="Nom">
     <button>Rechercher</button>
   </form>
-  <p>{{ message|safe }}</p>
+  <p>{{ message }}</p>
 </body>
 </html>
 """
+
+
+@app.after_request
+def security_headers(response):
+    # Correction n°6 : en-têtes de sécurité HTTP (alertes WARN de ZAP)
+    response.headers["Content-Security-Policy"] = (
+        "default-src 'self'; frame-ancestors 'none'; form-action 'self'"
+    )
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["X-Frame-Options"] = "DENY"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    response.headers["Permissions-Policy"] = "geolocation=(), camera=(), microphone=()"
+    response.headers["Cross-Origin-Resource-Policy"] = "same-origin"
+    response.headers["Cross-Origin-Opener-Policy"] = "same-origin"
+    return response
 
 
 def get_db():
@@ -71,7 +85,8 @@ def search_users():
 @app.route("/search")
 def search_page():
     name = request.args.get("name", "")
-    # Faiblesse conservée volontairement : XSS réfléchi (|safe) -> détecté par ZAP en phase 4
+    # Correction n°5 : XSS réfléchi détecté par ZAP -> plus de filtre |safe,
+    # Jinja2 échappe automatiquement le texte saisi par l'utilisateur
     return render_template_string(PAGE, message="Résultats pour : " + name)
 
 
