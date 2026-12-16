@@ -1,0 +1,96 @@
+# Publication d'une version signée (déclenchée par un tag vX.Y.Z poussé sur main)
+# - réutilise l'image déjà construite, scannée et signée par la CI sur main
+# - joint le SBOM + sa signature Sigstore à la release GitHub
+# - ajoute une attestation de provenance SLSA à l'image
+name: Release
+
+on:
+  push:
+    tags: ["v*.*.*"]
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    name: Release signée
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write        # créer la release GitHub
+      packages: write        # attacher l'attestation à l'image dans GHCR
+      id-token: write        # signature Sigstore sans clé (OIDC)
+      attestations: write    # attestation de provenance SLSA
+    env:
+      IMAGE: ghcr.io/amineelmallouki12/devsecops-projet-cloud
+    steps:
+      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Récupérer l'image publiée par la CI pour ce commit
+        run: |
+          docker pull $IMAGE:${{ github.sha }}
+          DIGEST=$(docker inspect --format='{{index .RepoDigests 0}}' $IMAGE:${{ github.sha }})
+          echo "DIGEST=$DIGEST" >> $GITHUB_ENV
+          echo "IMAGE_DIGEST=${DIGEST#*@}" >> $GITHUB_ENV
+          echo "Image de la release : $DIGEST"
+
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+      - name: Vérifier que l'image est bien signée par notre CI
+        run: |
+          cosign verify "$DIGEST" \
+            --certificate-identity-regexp "https://github.com/AmineElMallouki12/devsecops-projet-cloud/" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com > /dev/null
+          echo "Signature de l'image vérifiée"
+
+      - name: SBOM CycloneDX de l'image (Syft)
+        run: |
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock \
+            anchore/syft:v1.57.2@sha256:e97e20b6e6d1699c60296b66ab337941724f9bd06ac279d893eda89601fc4b2a \
+            "$DIGEST" -o cyclonedx-json > sbom.cdx.json
+          echo "Composants dans le SBOM : $(jq '.components | length' sbom.cdx.json)"
+          echo "$DIGEST" > image-digest.txt
+
+      - name: Signer les fichiers de la release (Sigstore, sans clé)
+        run: |
+          for f in sbom.cdx.json image-digest.txt; do
+            cosign sign-blob --yes --bundle "$f.sigstore.json" "$f"
+          done
+
+      - name: Connexion à GHCR (pour y attacher l'attestation)
+        run: echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u ${{ github.actor }} --password-stdin
+      - name: Attestation de provenance SLSA de l'image
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ env.IMAGE_DIGEST }}
+          push-to-registry: true
+
+      - name: Créer la release GitHub
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          cat > notes.md <<NOTES
+          Version $TAG de l'application de démonstration DevSecOps.
+
+          **Image :** \`$DIGEST\`
+
+          L'image a passé tous les contrôles de la chaîne (Gitleaks, Semgrep, Bandit, Trivy,
+          Hadolint, Checkov, scan d'image, déploiement de préproduction et DAST OWASP ZAP),
+          puis a été signée avec Cosign.
+
+          **Vérifier la signature d'un fichier :**
+          \`\`\`
+          cosign verify-blob sbom.cdx.json --bundle sbom.cdx.json.sigstore.json \\
+            --certificate-identity-regexp "https://github.com/AmineElMallouki12/devsecops-projet-cloud/" \\
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com
+          \`\`\`
+          NOTES
+          gh release create "$TAG" \
+            sbom.cdx.json sbom.cdx.json.sigstore.json \
+            image-digest.txt image-digest.txt.sigstore.json \
+            --title "$TAG" --notes-file notes.md --verify-tag
